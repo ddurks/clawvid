@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Claw Machine</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            width: 100%;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        button {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            padding: 12px 24px;
+            font-size: 16px;
+            cursor: pointer;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            font-weight: bold;
+        }
+        button:hover {
+            background: #45a049;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <button onclick="gameController.toggleClaw()">Toggle Claw</button>
+    <script src="https://cdn.babylonjs.com/havok/HavokPhysics_umd.js"></script>
+    <script src="https://cdn.babylonjs.com/babylon.js"></script>
+    <script src="https://cdn.babylonjs.com/babylon.havok.js"></script>
+    <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+    <script src="game.js"></script>
+</body>
+
+        const engine = new BABYLON.Engine(canvas, true);
+        let scene = null;
+        let camera = null;
+        let light = null;
+        
+        // Physics
+        let havokModule = null;
+        let physicsEngine = null;
+        
+        // Game objects
+        let clawArm = null;
+        let clawHead = null;
+        let prizeBox = null;
+        let prizeBody = null;
+        let machineFrame = null;
+        let floor = null;
+        
+        // Game state
+        let state = null;
+        let autoPlay = false;
+        let autoPlayInterval = null;
+        const API_URL = "http://localhost:8000";
+        
+        // For tracking episode-specific state
+        let episodeRandom = {
+            objectX: 0,
+            objectZ: 0
+        };
+        
+        // Initialize Havok Physics
+        async function initPhysics() {
+            try {
+                // HavokPhysics is a global function exposed by HavokPhysics_umd.js
+                const havokInstance = await HavokPhysics();
+                physicsEngine = new BABYLON.HavokPlugin(true, havokInstance);
+                scene.enablePhysics(new BABYLON.Vector3(0, -9.81, 0), physicsEngine);
+                console.log("✓ Havok physics initialized successfully");
+                return true;
+            } catch (e) {
+                console.error("✗ Havok initialization failed:", e);
+                throw e;
+            }
+        }
+
+        // Create the scene
+        async function createScene() {
+            scene = new BABYLON.Scene(engine);
+            scene.clearColor = new BABYLON.Color3(0.1, 0.1, 0.15);
+            
+            // Camera with orbital controls
+            camera = new BABYLON.ArcRotateCamera(
+                "camera", 
+                Math.PI / 2, 
+                Math.PI / 2.5, 
+                20,
+                new BABYLON.Vector3(0, 2, 0),
+                scene
+            );
+            camera.attachControl(canvas, true);
+            camera.wheelPrecision = 50;
+            camera.inertia = 0.7;
+            
+            // Lighting
+            light = new BABYLON.HemisphericLight("light", new BABYLON.Vector3(1, 1, 0.5), scene);
+            light.intensity = 0.8;
+            
+            const sunLight = new BABYLON.PointLight("sunLight", new BABYLON.Vector3(5, 8, 5), scene);
+            sunLight.intensity = 0.6;
+            
+            // Initialize physics
+            await initPhysics();
+            
+            // Create machine frame
+            createMachineFrame();
+            
+            // Create claw mechanism
+            createClawMechanism();
+            
+            // Create prize
+            createPrize();
+            
+            // Create floor/ground
+            createFloor();
+            
+            return scene;
+        }
+
+        function createMachineFrame() {
+            // Main frame box (static, non-visible collision boundary)
+            machineFrame = BABYLON.MeshBuilder.CreateBox("frame", { width: 6, height: 8, depth: 4 }, scene);
+            machineFrame.position.y = 1;
+            const frameMat = new BABYLON.StandardMaterial("frameMat", scene);
+            frameMat.emissiveColor = new BABYLON.Color3(0.3, 0.3, 0.4);
+            frameMat.alpha = 0.1;
+            machineFrame.material = frameMat;
+            
+            // Physics body for frame
+            const frameBody = new BABYLON.PhysicsBody(
+                machineFrame,
+                BABYLON.PhysicsMotionType.STATIC,
+                false,
+                scene
+            );
+            const frameShape = new BABYLON.PhysicsShapeBox(
+                new BABYLON.Vector3(0, 0, 0),
+                new BABYLON.Quaternion.Identity(),
+                new BABYLON.Vector3(6, 8, 4),
+                scene
+            );
+            frameBody.shape = frameShape;
+        }
+
+        function createClawMechanism() {
+            // Simple claw representation (as in training: single grabbing point)
+            clawArm = BABYLON.MeshBuilder.CreateCylinder("clawArm", { height: 6, diameter: 0.3 }, scene);
+            clawArm.position.y = 1;
+            const armMat = new BABYLON.StandardMaterial("armMat", scene);
+            armMat.emissiveColor = new BABYLON.Color3(0.6, 0.6, 0.7);
+            clawArm.material = armMat;
+            
+            // Claw head (the actual grabbing point)
+            clawHead = BABYLON.MeshBuilder.CreateSphere("clawHead", { diameter: 0.5 }, scene);
+            clawHead.position = new BABYLON.Vector3(0, -2.5, 0);
+            const headMat = new BABYLON.StandardMaterial("headMat", scene);
+            headMat.emissiveColor = new BABYLON.Color3(1, 0.4, 0.4);
+            clawHead.material = headMat;
+            clawHead.parent = clawArm;
+            
+            // Visual indicators (NOT physics constraints, just visual feedback)
+            const indicatorMat = new BABYLON.StandardMaterial("indicatorMat", scene);
+            indicatorMat.emissiveColor = new BABYLON.Color3(0.8, 0.6, 0.3);
+            
+            // Three indicator lines (visual only, not physics)
+            for (let i = 0; i < 3; i++) {
+                const angle = (i / 3) * Math.PI * 2;
+                const indicator = BABYLON.MeshBuilder.CreateTube("indicator" + i, {
+                    path: [
+                        new BABYLON.Vector3(0, 0, 0),
+                        new BABYLON.Vector3(Math.cos(angle) * 0.3, -0.2, Math.sin(angle) * 0.3)
+                    ],
+                    radius: 0.03
+                }, scene);
+                indicator.parent = clawHead;
+                indicator.material = indicatorMat;
+            }
+        }
+
+        function createPrize() {
+            prizeBox = BABYLON.MeshBuilder.CreateBox("prize", { width: 0.5, height: 0.5, depth: 0.5 }, scene);
+            // Initial position - will be overwritten by server state
+            prizeBox.position = new BABYLON.Vector3(0, 0.2, 0);
+            const prizeMat = new BABYLON.StandardMaterial("prizeMat", scene);
+            prizeMat.emissiveColor = new BABYLON.Color3(1, 1, 0);
+            prizeMat.specularColor = new BABYLON.Color3(1, 1, 0.5);
+            prizeBox.material = prizeMat;
+            
+            // NO PHYSICS - object position is controlled 100% by server state
+            // The training simulator manages all physics for the object
+        }
+
+        function createFloor() {
+            floor = BABYLON.MeshBuilder.CreateGround("floor", { width: 8, height: 6 }, scene);
+            floor.position.y = -3;
+            const floorMat = new BABYLON.StandardMaterial("floorMat", scene);
+            floorMat.emissiveColor = new BABYLON.Color3(0.2, 0.2, 0.25);
+            floor.material = floorMat;
+            
+            // Physics for floor (static)
+            const floorBody = new BABYLON.PhysicsBody(
+                floor,
+                BABYLON.PhysicsMotionType.STATIC,
+                false,
+                scene
+            );
+            const floorShape = new BABYLON.PhysicsShapeBox(
+                new BABYLON.Vector3(0, 0, 0),
+                new BABYLON.Quaternion.Identity(),
+                new BABYLON.Vector3(8, 0.1, 6),
+                scene
+            );
+            floorShape.material = { friction: 0.8, restitution: 0 };
+            floorBody.shape = floorShape;
+        }
+
+        function updateClawPosition() {
+            if (!state || !clawArm) return;
+            
+            // Move claw arm based on agent's X, Y, Z from state
+            clawArm.position.x = state.claw.x * 2;
+            clawArm.position.y = state.claw.y * 2;
+            clawArm.position.z = state.claw.z * 2;
+            
+            // Move prize to match EXACT server state (no physics interaction)
+            if (prizeBox && state && state.object) {
+                // State values are already normalized by server, scale for 3D view
+                prizeBox.position.x = state.object.x * 2;
+                prizeBox.position.y = state.object.y * 2;  // No offset - use exact server position
+                prizeBox.position.z = state.object.z * 2;
+            }
+        }
+
+        function updateUI() {
+            if (!state) return;
+            
+            document.getElementById("step").textContent = state.step;
+            document.getElementById("reward").textContent = state.reward.toFixed(2);
+            document.getElementById("distance").textContent = state.distance.toFixed(2);
+            document.getElementById("grip").textContent = state.grip_force.toFixed(0) + "%";
+            document.getElementById("clawY").textContent = state.claw.y.toFixed(2);
+            document.getElementById("objY").textContent = state.object.y.toFixed(2);
+            
+            const isSuccess = state.success || state.object.y > 2.8;
+            if (isSuccess) {
+                document.getElementById("status").textContent = "✓ SUCCESS!";
+                document.getElementById("status").className = "stat-value success";
+            } else if (state.grip_force > 30) {
+                document.getElementById("status").textContent = "GRABBING!";
+                document.getElementById("status").className = "stat-value warning";
+            } else {
+                document.getElementById("status").textContent = "Searching...";
+                document.getElementById("status").className = "stat-value";
+            }
+            
+            updateClawPosition();
+        }
+
+        function setStatus(message, isSuccess = false) {
+            const statusMsg = document.getElementById("statusMsg");
+            statusMsg.textContent = message;
+            statusMsg.className = "status " + (isSuccess ? "success" : "");
+        }
+
+        async function newEpisode() {
+            try {
+                const response = await fetch(`${API_URL}/reset`, { method: "POST" });
+                if (!response.ok) throw new Error("Reset failed");
+                state = await response.json();
+                updateUI();
+                setStatus("Episode started! 🎮");
+                autoPlay = false;
+                updateAutoPlayButton();
+            } catch (e) {
+                setStatus("Error: " + e.message);
+            }
+        }
+
+        async function singleStep() {
+            if (!state) return;
+            try {
+                const response = await fetch(`${API_URL}/step`, { method: "POST" });
+                if (!response.ok) throw new Error("Step failed");
+                state = await response.json();
+                updateUI();
+                
+                if (state.done) {
+                    setStatus(`Episode finished! Final reward: ${state.reward.toFixed(2)}`, state.success);
+                    autoPlay = false;
+                    updateAutoPlayButton();
+                }
+            } catch (e) {
+                setStatus("Error: " + e.message);
+            }
+        }
+
+        function toggleAuto() {
+            autoPlay = !autoPlay;
+            if (autoPlay) {
+                autoPlayInterval = setInterval(singleStep, 50);
+                setStatus("Auto-playing... 🚀");
+            } else {
+                clearInterval(autoPlayInterval);
+                setStatus("Paused");
+            }
+            updateAutoPlayButton();
+        }
+
+        function updateAutoPlayButton() {
+            const btn = document.querySelector("button:nth-child(2)");
+            btn.textContent = autoPlay ? "⏸️ Pause" : "⏯️ Auto-Play";
+        }
+
+        async function init() {
+            try {
+                // Backend API disabled - using client-side physics only
+                setStatus("Scene initialized! Starting game... 🎮", true);
+                
+                // Optional: If you have a backend server running at localhost:8000, uncomment below:
+                // const response = await fetch(`${API_URL}/health`);
+                // if (!response.ok) throw new Error("Server unreachable");
+                // const data = await response.json();
+                // if (data.model_loaded) {
+                //     setStatus("Connected! Ready to play 🎮", true);
+                //     setTimeout(() => newEpisode(), 500);
+                // } else {
+                //     setStatus("Model not loaded on server");
+                // }
+            } catch (e) {
+                setStatus("Server connection error: " + e.message);
+            }
+        }
+
+        // Main render loop
+        async function run() {
+            await createScene();
+            
+            engine.runRenderLoop(() => {
+                scene.render();
+            });
+            
+            window.addEventListener("resize", () => engine.resize());
+            
+            setTimeout(() => init(), 1000);
+        }
+
+        // Start
+        run();
+    </script>
+</body>
+</html>

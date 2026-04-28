@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+.Python
+venv/
+env/
+ENV/
+.vscode/
+.idea/
+*.log
+models/
+outputs/
+*.pth
+.DS_Store
