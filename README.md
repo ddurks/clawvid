@@ -1,6 +1,6 @@
 # Claw Machine Simulator
 
-A physics-based 3D claw machine arcade game built with Babylon.js and Havok Physics.
+Physics-based 3D claw machine.
 
 ## Quick Start
 
